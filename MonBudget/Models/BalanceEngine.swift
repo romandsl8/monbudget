@@ -10,6 +10,7 @@ struct Occurrence: Identifiable, Hashable {
     let amount: Decimal   // signé
     var isCleared: Bool = false   // pointée (passée sur le compte)
     var clearedOn: Date? = nil    // jour où elle a été cochée
+    var accountName: String = ""  // compte concerné (vue multi-comptes)
 
     var id: String { "\(entryID.hashValue)|\(date.timeIntervalSinceReferenceDate)" }
 }
@@ -100,7 +101,7 @@ struct BalanceEngine {
     }
 
     /// Par date, puis revenus avant dépenses le même jour.
-    private static func isOrderedBefore(_ lhs: Occurrence, _ rhs: Occurrence) -> Bool {
+    static func isOrderedBefore(_ lhs: Occurrence, _ rhs: Occurrence) -> Bool {
         if lhs.date != rhs.date { return lhs.date < rhs.date }
         return lhs.amount > rhs.amount
     }

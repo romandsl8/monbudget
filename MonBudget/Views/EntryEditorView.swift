@@ -9,6 +9,9 @@ struct EntryEditorView: View {
 
     let entry: BudgetEntry?
 
+    @Query(sort: Account.order) private var accounts: [Account]
+    /// `uid` du compte choisi ("" = premier compte).
+    @State private var accountUID: String
     @State private var name: String
     @State private var amountText: String
     @State private var kind: EntryKind
@@ -27,8 +30,9 @@ struct EntryEditorView: View {
     ]
 
     /// `presetLoan` : nouvelle opération créée depuis l'onglet Crédits.
-    init(entry: BudgetEntry?, presetLoan: Bool = false) {
+    init(entry: BudgetEntry?, presetLoan: Bool = false, defaultAccount: Account? = nil) {
         self.entry = entry
+        _accountUID = State(initialValue: entry?.account?.uid ?? defaultAccount?.uid ?? "")
         let loan = entry?.isLoan ?? presetLoan
         _isLoan = State(initialValue: loan)
         _name = State(initialValue: entry?.name ?? "")
@@ -70,6 +74,14 @@ struct EntryEditorView: View {
                         .keyboardType(.decimalPad)
                     Text(Locale.current.currencySymbol ?? "€")
                         .foregroundStyle(.secondary)
+                }
+
+                if accounts.count > 1 {
+                    Picker("Compte", selection: $accountUID) {
+                        ForEach(accounts) { account in
+                            Text(account.name).tag(account.uid)
+                        }
+                    }
                 }
             }
 
@@ -123,6 +135,11 @@ struct EntryEditorView: View {
                     .lineLimit(2...5)
             }
         }
+        .onAppear {
+            if !accounts.contains(where: { $0.uid == accountUID }), let first = accounts.first {
+                accountUID = first.uid
+            }
+        }
         .navigationTitle(entry == nil ? (isLoan ? "Nouveau crédit" : "Nouvelle opération") : "Modifier")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -170,6 +187,7 @@ struct EntryEditorView: View {
         target.note = note
         target.isActive = isActive
         target.isLoan = isLoan
+        target.account = accounts.first { $0.uid == accountUID } ?? accounts.first
         dismiss()
     }
 }

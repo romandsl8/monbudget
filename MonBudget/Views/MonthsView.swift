@@ -7,14 +7,12 @@ struct MonthsView: View {
     @Query private var entries: [BudgetEntry]
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var selection: Date?
-    private var account = AccountSettings()
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var preferredColumn: NavigationSplitViewColumn = .sidebar
 
     private func makeSummaries() -> [MonthSummary] {
-        let engine = BalanceEngine(
-            startingBalance: account.startingBalance,
-            referenceDate: account.referenceDate,
-            entries: entries
-        )
+        // Revenus et dépenses de tous les comptes (indépendant des soldes).
+        let engine = BalanceEngine(startingBalance: 0, referenceDate: .now, entries: entries)
         return engine.monthSummaries(around: .now, before: 2, after: 12)
     }
 
@@ -24,7 +22,7 @@ struct MonthsView: View {
 
     var body: some View {
         let summaries = makeSummaries()
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $preferredColumn) {
             List(summaries, selection: $selection) { summary in
                 MonthRow(summary: summary, isCurrent: summary.month == currentMonth)
             }
@@ -36,6 +34,7 @@ struct MonthsView: View {
                 ContentUnavailableView("Sélectionnez un mois", systemImage: "calendar")
             }
         }
+        .navigationSplitViewStyle(.balanced)
         .onAppear {
             // Sur grand écran, on ouvre directement le mois en cours.
             if selection == nil && horizontalSizeClass == .regular {

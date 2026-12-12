@@ -2,13 +2,20 @@ import SwiftUI
 import SwiftData
 
 /// Liste des opérations + détail.
-/// NavigationSplitView affiche liste et détail côte à côte quand l'écran est large (déplié)
-/// et se replie automatiquement en navigation empilée quand il est étroit (plié).
+/// La liste est toujours affichée : à côté du détail quand l'écran est large (déplié),
+/// en premier écran quand il est étroit (plié).
 struct EntriesView: View {
     @Environment(\.modelContext) private var context
-    @Query(sort: \BudgetEntry.name) private var entries: [BudgetEntry]
+    @Query private var entries: [BudgetEntry]
+    @Query(sort: Account.order) private var accounts: [Account]
+    @AppStorage("entriesSort") private var sortRaw = EntrySort.nextDate.rawValue
+    @AppStorage("entriesSortAscending") private var ascending = true
+    /// "all" ou l'identifiant (`uid`) d'un compte.
+    @AppStorage("entriesAccount") private var accountFilter = "all"
     @State private var selection: PersistentIdentifier?
     @State private var editorTarget: EditorTarget?
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var preferredColumn: NavigationSplitViewColumn = .sidebar
 
     enum EditorTarget: Identifiable {
         case new
@@ -26,25 +33,45 @@ struct EntriesView: View {
         }
     }
 
-    private var expenses: [BudgetEntry] { entries.filter { $0.kind == .expense } }
-    private var incomes: [BudgetEntry] { entries.filter { $0.kind == .income } }
+    private var sort: EntrySort { EntrySort(rawValue: sortRaw) ?? .nextDate }
+    private var filteredAccount: Account? { accounts.first { $0.uid == accountFilter } }
+
+    private func visibleEntries() -> [BudgetEntry] {
+        var list = entries
+        if let account = filteredAccount {
+            list = list.filter { $0.owner(in: accounts) === account }
+        }
+        return sort.sorted(list, ascending: ascending)
+    }
+
     private var selectedEntry: BudgetEntry? {
         entries.first { $0.persistentModelID == selection }
     }
 
+    private func accountName(_ entry: BudgetEntry) -> String? {
+        accounts.count > 1 ? entry.owner(in: accounts)?.name : nil
+    }
+
     var body: some View {
-        NavigationSplitView {
+        let list = visibleEntries()
+        let expenses = list.filter { $0.kind == .expense }
+        let incomes = list.filter { $0.kind == .income }
+        NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $preferredColumn) {
             List(selection: $selection) {
                 if !expenses.isEmpty {
-                    Section("Dépenses") {
-                        ForEach(expenses) { EntryRow(entry: $0) }
+                    Section {
+                        ForEach(expenses) { EntryRow(entry: $0, accountName: accountName($0)) }
                             .onDelete { delete(expenses, at: $0) }
+                    } header: {
+                        Text("Dépenses (\(expenses.count))")
                     }
                 }
                 if !incomes.isEmpty {
-                    Section("Revenus") {
-                        ForEach(incomes) { EntryRow(entry: $0) }
+                    Section {
+                        ForEach(incomes) { EntryRow(entry: $0, accountName: accountName($0)) }
                             .onDelete { delete(incomes, at: $0) }
+                    } header: {
+                        Text("Revenus (\(incomes.count))")
                     }
                 }
             }
@@ -58,25 +85,53 @@ struct EntriesView: View {
                         Button("Ajouter une opération") { editorTarget = .new }
                             .buttonStyle(.borderedProminent)
                     }
+                } else if list.isEmpty {
+                    ContentUnavailableView("Aucune opération sur ce compte", systemImage: "tray")
                 }
             }
             .navigationTitle("Opérations")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) { sortMenu }
                 ToolbarItem(placement: .primaryAction) {
                     Button("Ajouter", systemImage: "plus") { editorTarget = .new }
                 }
             }
         } detail: {
             if let entry = selectedEntry {
-                EntryDetailView(entry: entry) { editorTarget = .edit(entry) }
+                EntryDetailView(entry: entry, accountName: accountName(entry)) { editorTarget = .edit(entry) }
             } else {
                 ContentUnavailableView("Sélectionnez une opération", systemImage: "list.bullet.rectangle")
             }
         }
+        .navigationSplitViewStyle(.balanced)
         .sheet(item: $editorTarget) { target in
             NavigationStack {
-                EntryEditorView(entry: target.entry)
+                EntryEditorView(entry: target.entry, defaultAccount: filteredAccount)
             }
+        }
+    }
+
+    private var sortMenu: some View {
+        Menu {
+            Picker("Trier par", selection: $sortRaw) {
+                ForEach(EntrySort.allCases) { option in
+                    Label(option.label, systemImage: option.systemImage).tag(option.rawValue)
+                }
+            }
+            Picker("Ordre", selection: $ascending) {
+                Text(sort.ascendingLabel).tag(true)
+                Text(sort.descendingLabel).tag(false)
+            }
+            if accounts.count > 1 {
+                Picker("Compte", selection: $accountFilter) {
+                    Text("Tous les comptes").tag("all")
+                    ForEach(accounts) { account in
+                        Text(account.name).tag(account.uid)
+                    }
+                }
+            }
+        } label: {
+            Label("Trier", systemImage: "arrow.up.arrow.down.circle")
         }
     }
 
@@ -91,8 +146,10 @@ struct EntriesView: View {
 
 struct EntryRow: View {
     let entry: BudgetEntry
+    var accountName: String? = nil
 
     var body: some View {
+        let status = entry.installmentStatus()
         HStack(spacing: 12) {
             Image(systemName: entry.kind == .income ? "arrow.down.circle.fill" : "arrow.up.circle.fill")
                 .font(.title2)
@@ -104,10 +161,24 @@ struct EntryRow: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Text(Money.format(entry.signedAmount, signed: true))
-                .monospacedDigit()
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(Money.format(entry.signedAmount, signed: true))
+                if let status {
+                    Text(remainingLabel(status))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .monospacedDigit()
         }
         .opacity(entry.isActive ? 1 : 0.45)
+    }
+
+    /// Opération en plusieurs fois : total restant et nombre d'échéances restantes.
+    private func remainingLabel(_ status: LoanStatus) -> String {
+        if status.isFinished { return "terminé" }
+        let verb = entry.kind == .income ? "reste à recevoir" : "reste"
+        return "\(verb) \(Money.format(status.remainingAmount)) · \(status.remainingPayments)×"
     }
 
     private var subtitle: String {
@@ -119,12 +190,16 @@ struct EntryRow: View {
         } else {
             parts.append("terminée")
         }
+        if let accountName {
+            parts.append(accountName)
+        }
         return parts.joined(separator: " · ")
     }
 }
 
 struct EntryDetailView: View {
     @Bindable var entry: BudgetEntry
+    var accountName: String? = nil
     let onEdit: () -> Void
 
     private var nextDates: [Date] {
@@ -145,10 +220,21 @@ struct EntryDetailView: View {
                 if let end = entry.endDate {
                     LabeledContent("Dernière échéance", value: end.formatted(date: .long, time: .omitted))
                 }
+                if let accountName {
+                    LabeledContent("Compte", value: accountName)
+                }
                 if !entry.category.isEmpty {
                     LabeledContent("Catégorie", value: entry.category)
                 }
                 Toggle("Active", isOn: $entry.isActive)
+            }
+            if let status = entry.installmentStatus() {
+                Section("Paiement en plusieurs fois") {
+                    LabeledContent(entry.kind == .income ? "Restant à recevoir" : "Restant à payer",
+                                   value: Money.format(status.remainingAmount))
+                    LabeledContent("Échéances restantes", value: "\(status.remainingPayments) / \(status.totalPayments)")
+                    LabeledContent("Total", value: Money.format(status.totalAmount))
+                }
             }
             if !entry.note.isEmpty {
                 Section("Note") { Text(entry.note) }

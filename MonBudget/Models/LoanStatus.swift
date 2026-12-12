@@ -47,4 +47,10 @@ extension BudgetEntry {
             lastDate: all.last
         )
     }
+
+    /// Restant total d'une opération en plusieurs fois (récurrente avec date de fin), sinon nil.
+    func installmentStatus(today: Date = .now, calendar: Calendar = .current) -> LoanStatus? {
+        guard frequency != .once else { return nil }
+        return loanStatus(today: today, calendar: calendar)
+    }
 }

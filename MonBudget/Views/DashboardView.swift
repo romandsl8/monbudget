@@ -2,49 +2,27 @@ import SwiftUI
 import SwiftData
 import Charts
 
-/// Onglet « Mon budget » : solde actuel (modifiable), reste à dépenser sur 1 mois,
-/// échéances à venir à pointer.
+/// Onglet « Solde » : solde actuel de chaque compte (modifiable) et total, reste à dépenser
+/// sur 1 mois, échéances à venir à pointer.
 struct DashboardView: View {
     @Query private var entries: [BudgetEntry]
+    @Query(sort: Account.order) private var accounts: [Account]
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @State private var showBalanceEditor = false
+    /// "all" ou l'identifiant (`uid`) d'un compte.
+    @AppStorage("dashboardScope") private var scope = "all"
+    @State private var editingAccount: Account?
     @State private var chosenDate: Date = {
         let calendar = Calendar.current
         let interval = calendar.dateInterval(of: .month, for: .now)
         return interval.flatMap { calendar.date(byAdding: .day, value: -1, to: $0.end) } ?? .now
     }()
-    private var account = AccountSettings()
 
-    /// Solde prévu à la fin du jour choisi : solde actuel + échéances non pointées jusqu'à ce jour.
-    private func datedBalanceCard() -> some View {
-        let engine = BalanceEngine(
-            startingBalance: account.startingBalance,
-            referenceDate: account.trackingStart,
-            entries: entries
-        )
-        let pending = engine.checklist(through: chosenDate).filter { !$0.isCleared }
-        let balance = account.startingBalance + pending.total
-        let count = pending.count
-        return VStack(alignment: .leading, spacing: 6) {
-            DatePicker("Mon solde le", selection: $chosenDate,
-                       in: Calendar.current.startOfDay(for: .now)...,
-                       displayedComponents: .date)
-                .font(.subheadline)
-            Text(Money.format(balance))
-                .font(.title2.bold())
-                .monospacedDigit()
-                .foregroundStyle(balance < 0 ? Color.red : Color.primary)
-                .contentTransition(.numericText())
-            Text(count == 0
-                 ? "aucune opération d'ici là"
-                 : "\(count) opération\(count > 1 ? "s" : "") à venir d'ici là (\(Money.format(pending.total, signed: true)))")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding()
-        .background(.thinMaterial, in: .rect(cornerRadius: 16))
-        .animation(.default, value: chosenDate)
+    private var scopedAccount: Account? { accounts.first { $0.uid == scope } }
+    /// Vue cumulée de plusieurs comptes.
+    private var isCombined: Bool { scopedAccount == nil && accounts.count > 1 }
+
+    private func makeLedger() -> Ledger {
+        Ledger.make(accounts: accounts, entries: entries, scope: scopedAccount)
     }
 
     private struct UpcomingItem: Identifiable {
@@ -56,6 +34,7 @@ struct DashboardView: View {
 
     /// Toutes les valeurs affichées, calculées une seule fois par rendu.
     private struct Snapshot {
+        let ledger: Ledger
         let balance: Decimal
         let leftToSpend: Decimal
         let horizonEnd: Date
@@ -75,20 +54,18 @@ struct DashboardView: View {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: .now)
         let horizonEnd = calendar.date(byAdding: .month, value: 1, to: today) ?? today
-        let engine = BalanceEngine(
-            startingBalance: account.startingBalance,
-            referenceDate: account.trackingStart,
-            entries: entries
-        )
+        let ledger = makeLedger()
+        let scopeEntries = ledger.entries
 
-        let checklist = engine.checklist(through: horizonEnd)
+        let checklist = ledger.checklist(through: horizonEnd)
         let pending = checklist.filter { !$0.isCleared }
 
-        var running = account.startingBalance
+        // Une opération non cochée reste affichée, même en retard.
+        // Une opération cochée reste visible jusqu'à la fin du jour où elle a été cochée.
+        var running = ledger.balance
         var items: [UpcomingItem] = []
         for occurrence in checklist {
             if occurrence.isCleared {
-                // Une opération cochée reste visible jusqu'à la fin du jour où elle a été cochée.
                 let clearedDay = calendar.startOfDay(for: occurrence.clearedOn ?? occurrence.date)
                 if clearedDay < today { continue }
                 items.append(UpcomingItem(occurrence: occurrence, balanceAfter: nil, isOverdue: false))
@@ -99,14 +76,14 @@ struct DashboardView: View {
             }
         }
 
-        let points = engine.pendingProjection(from: today, through: horizonEnd)
+        let points = ledger.pendingProjection(from: today, through: horizonEnd)
         let incomes = pending.filter { $0.amount > 0 }
         let expenses = pending.filter { $0.amount < 0 }
 
         // Prélèvements mensuels encore en cours (actifs et pas terminés).
         var monthlyDebitsTotal: Decimal = 0
         var monthlyDebitsCount = 0
-        for entry in entries where entry.isActive && entry.kind == .expense && entry.frequency == .monthly {
+        for entry in scopeEntries where entry.isActive && entry.kind == .expense && entry.frequency == .monthly {
             if let end = entry.endDate, calendar.startOfDay(for: end) < today { continue }
             monthlyDebitsTotal += entry.amount
             monthlyDebitsCount += 1
@@ -114,18 +91,19 @@ struct DashboardView: View {
 
         // Dépenses ponctuelles parmi les prélèvements à venir.
         var oneOffIDs = Set<PersistentIdentifier>()
-        for entry in entries where entry.frequency == .once {
+        for entry in scopeEntries where entry.frequency == .once {
             oneOffIDs.insert(entry.persistentModelID)
         }
         let upcomingOneOffTotal = -expenses.filter { oneOffIDs.contains($0.entryID) }.total
 
         return Snapshot(
-            balance: account.startingBalance,
-            leftToSpend: account.startingBalance + pending.total,
+            ledger: ledger,
+            balance: ledger.balance,
+            leftToSpend: ledger.balance + pending.total,
             horizonEnd: horizonEnd,
             pendingIncome: incomes.total,
             pendingExpenses: -expenses.total,
-            month: engine.monthSummary(containing: today),
+            month: ledger.monthSummary(containing: today),
             lowest: points.min { $0.balance < $1.balance },
             points: points,
             items: items,
@@ -139,34 +117,35 @@ struct DashboardView: View {
     var body: some View {
         let snapshot = makeSnapshot()
         ScrollView {
-            if horizontalSizeClass == .regular {
-                // Écran large (déplié) : deux colonnes côte à côte.
-                HStack(alignment: .top, spacing: 20) {
-                    VStack(spacing: 20) {
-                        summary(snapshot)
-                        chart(snapshot)
-                    }
-                    .frame(maxWidth: .infinity)
-                    upcomingList(snapshot)
-                        .frame(maxWidth: .infinity)
+            VStack(spacing: 20) {
+                if accounts.count > 1 {
+                    scopePicker
                 }
-                .padding()
-            } else {
-                // Écran étroit (plié) : une colonne.
-                VStack(spacing: 20) {
+                if horizontalSizeClass == .regular {
+                    // Écran large (déplié) : deux colonnes côte à côte.
+                    HStack(alignment: .top, spacing: 20) {
+                        VStack(spacing: 20) {
+                            summary(snapshot)
+                            chart(snapshot)
+                        }
+                        .frame(maxWidth: .infinity)
+                        upcomingList(snapshot)
+                            .frame(maxWidth: .infinity)
+                    }
+                } else {
+                    // Écran étroit (plié) : une colonne.
                     summary(snapshot)
                     upcomingList(snapshot)
                     chart(snapshot)
                 }
-                .padding()
             }
+            .padding()
         }
         .navigationTitle("Mon budget")
-        .sheet(isPresented: $showBalanceEditor) {
+        .sheet(item: $editingAccount) { account in
             NavigationStack {
-                BalanceEditorView(current: account.startingBalance) { newBalance in
-                    account.startingBalance = newBalance
-                    account.referenceDate = Calendar.current.startOfDay(for: .now)
+                BalanceEditorView(accountName: account.name, current: account.balance) { newBalance in
+                    account.balance = newBalance
                 }
             }
             .presentationDetents([.medium])
@@ -175,39 +154,92 @@ struct DashboardView: View {
 
     // MARK: - Actions
 
+    /// Cocher une échéance la reporte dans le solde actuel de son compte ; décocher l'annule.
     private func toggle(_ occurrence: Occurrence) {
-        guard let entry = entries.first(where: { $0.persistentModelID == occurrence.entryID }) else { return }
+        guard let entry = entries.first(where: { $0.persistentModelID == occurrence.entryID }),
+              let account = entry.owner(in: accounts) else { return }
         let nowCleared = !occurrence.isCleared
         let delta = nowCleared ? occurrence.amount : -occurrence.amount
         withAnimation {
             entry.setCleared(nowCleared, on: occurrence.date)
-            account.startingBalance = account.startingBalance + delta
+            account.balance = account.balance + delta
         }
     }
 
     // MARK: - Sections
 
+    private var scopePicker: some View {
+        Picker("Compte", selection: $scope) {
+            Text("Tous").tag("all")
+            ForEach(accounts) { account in
+                Text(account.name).tag(account.uid)
+            }
+        }
+        .pickerStyle(.segmented)
+    }
+
+    private func balanceButton(_ account: Account, title: String, large: Bool) -> some View {
+        Button {
+            editingAccount = account
+        } label: {
+            if large {
+                VStack(spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text(title)
+                        Image(systemName: "pencil.circle.fill")
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    Text(Money.format(account.balance))
+                        .font(.title2.bold())
+                        .monospacedDigit()
+                        .foregroundStyle(account.balance < 0 ? Color.red : Color.primary)
+                }
+            } else {
+                HStack {
+                    Text(account.name)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(Money.format(account.balance))
+                        .monospacedDigit()
+                        .foregroundStyle(account.balance < 0 ? Color.red : Color.primary)
+                    Image(systemName: "pencil.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.subheadline)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Modifier le solde")
+    }
+
+    @ViewBuilder
+    private func currentBalance(_ s: Snapshot) -> some View {
+        if isCombined {
+            VStack(spacing: 8) {
+                VStack(spacing: 2) {
+                    Text("Solde actuel · tous les comptes")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Text(Money.format(s.balance))
+                        .font(.title2.bold())
+                        .monospacedDigit()
+                        .foregroundStyle(s.balance < 0 ? Color.red : Color.primary)
+                        .contentTransition(.numericText())
+                }
+                ForEach(accounts) { account in
+                    balanceButton(account, title: account.name, large: false)
+                }
+            }
+        } else if let account = scopedAccount ?? accounts.first {
+            balanceButton(account, title: accounts.count > 1 ? "Solde actuel · \(account.name)" : "Solde actuel", large: true)
+        }
+    }
+
     private func summary(_ s: Snapshot) -> some View {
         VStack(spacing: 12) {
             VStack(spacing: 14) {
-                Button {
-                    showBalanceEditor = true
-                } label: {
-                    VStack(spacing: 2) {
-                        HStack(spacing: 4) {
-                            Text("Solde actuel")
-                            Image(systemName: "pencil.circle.fill")
-                        }
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        Text(Money.format(s.balance))
-                            .font(.title2.bold())
-                            .monospacedDigit()
-                            .foregroundStyle(s.balance < 0 ? Color.red : Color.primary)
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("Modifier le solde")
+                currentBalance(s)
 
                 Divider()
 
@@ -233,7 +265,7 @@ struct DashboardView: View {
             .padding()
             .background(.thinMaterial, in: .rect(cornerRadius: 20))
 
-            datedBalanceCard()
+            datedBalanceCard(s.ledger)
 
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
                 StatCard(
@@ -264,6 +296,49 @@ struct DashboardView: View {
                 }
             }
         }
+    }
+
+    /// Solde prévu à la fin du jour choisi : solde actuel + échéances non pointées jusqu'à ce jour,
+    /// pour chaque compte et au total.
+    private func datedBalanceCard(_ ledger: Ledger) -> some View {
+        let pending = ledger.checklist(through: chosenDate).filter { !$0.isCleared }
+        let balance = ledger.balance + pending.total
+        let count = pending.count
+        return VStack(alignment: .leading, spacing: 6) {
+            DatePicker("Mon solde le", selection: $chosenDate,
+                       in: Calendar.current.startOfDay(for: .now)...,
+                       displayedComponents: .date)
+                .font(.subheadline)
+            Text(Money.format(balance))
+                .font(.title2.bold())
+                .monospacedDigit()
+                .foregroundStyle(balance < 0 ? Color.red : Color.primary)
+                .contentTransition(.numericText())
+            Text(count == 0
+                 ? "aucune opération d'ici là"
+                 : "\(count) opération\(count > 1 ? "s" : "") à venir d'ici là (\(Money.format(pending.total, signed: true)))")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if ledger.parts.count > 1 {
+                Divider()
+                ForEach(ledger.parts, id: \.account.uid) { part in
+                    let value = part.engine.leftToSpend(through: chosenDate)
+                    HStack {
+                        Text(part.account.name)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(Money.format(value))
+                            .monospacedDigit()
+                            .foregroundStyle(value < 0 ? Color.red : Color.primary)
+                    }
+                    .font(.subheadline)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(.thinMaterial, in: .rect(cornerRadius: 16))
+        .animation(.default, value: chosenDate)
     }
 
     private func chart(_ s: Snapshot) -> some View {
@@ -301,7 +376,7 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: 0) {
             Text("À venir")
                 .font(.headline)
-            Text("Cochez une opération quand elle est passée sur votre compte : elle est reportée dans le solde actuel.")
+            Text("Une opération reste ici tant qu'elle n'est pas cochée, même si sa date est passée. Cochez-la quand elle apparaît sur votre compte : elle est reportée dans le solde actuel et disparaît le lendemain.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .padding(.bottom, 8)
@@ -369,15 +444,19 @@ struct DashboardView: View {
     }
 
     private func dateLabel(_ item: UpcomingItem) -> String {
-        let date = item.occurrence.date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
-        if item.occurrence.isCleared { return date + " · pointée" }
-        if item.isOverdue { return date + " · pas encore passée" }
-        return date
+        var label = item.occurrence.date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+        if isCombined && !item.occurrence.accountName.isEmpty {
+            label += " · " + item.occurrence.accountName
+        }
+        if item.occurrence.isCleared { return label + " · pointée" }
+        if item.isOverdue { return label + " · pas encore passée" }
+        return label
     }
 }
 
 /// Saisie rapide du solde affiché par la banque.
 private struct BalanceEditorView: View {
+    let accountName: String
     let current: Decimal
     let onSave: (Decimal) -> Void
 
@@ -396,6 +475,8 @@ private struct BalanceEditorView: View {
                     Text(Locale.current.currencySymbol ?? "€")
                         .foregroundStyle(.secondary)
                 }
+            } header: {
+                Text(accountName)
             } footer: {
                 Text("Tapez le solde affiché par votre banque aujourd'hui. Les opérations non cochées restent « à venir » : si l'une d'elles est déjà comprise dans ce solde, cochez-la avant de le corriger.")
             }

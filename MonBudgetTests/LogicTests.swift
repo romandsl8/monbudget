@@ -21,7 +21,7 @@ final class BalanceTests: XCTestCase {
 
     override func setUp() async throws {
         container = try ModelContainer(
-            for: BudgetEntry.self,
+            for: BudgetEntry.self, Account.self,
             configurations: ModelConfiguration(isStoredInMemoryOnly: true)
         )
         calendar = Calendar(identifier: .gregorian)
@@ -191,5 +191,80 @@ final class BalanceTests: XCTestCase {
                                    entries: [gift], calendar: calendar)
         XCTAssertEqual(engine.balance(on: date(2027, 6, 9)), 0)
         XCTAssertEqual(engine.balance(on: date(2027, 12, 31)), -50)
+    }
+
+    // MARK: - Plusieurs comptes
+
+    private func insertAccount(_ name: String, _ balance: Decimal, since start: Date, index: Int) -> Account {
+        let account = Account(name: name, balance: balance, trackingStart: start, sortIndex: index)
+        container.mainContext.insert(account)
+        return account
+    }
+
+    func testTwoAccountsSeparateAndCombined() {
+        let main = insertAccount("Caisse d'Épargne", 1000, since: date(2027, 2, 1), index: 0)
+        let other = insertAccount("Banque 2", 200, since: date(2027, 2, 1), index: 1)
+        let rent = insert(BudgetEntry(name: "Loyer", amount: 700, kind: .expense,
+                                      frequency: .monthly, startDate: date(2027, 1, 5)))
+        let phone = insert(BudgetEntry(name: "Téléphone", amount: 20, kind: .expense,
+                                       frequency: .monthly, startDate: date(2027, 1, 10)))
+        rent.account = main
+        phone.account = other
+        // Sans compte : rattachée au premier compte.
+        let gift = insert(BudgetEntry(name: "Cadeau", amount: 50, kind: .expense,
+                                      frequency: .once, startDate: date(2027, 2, 20)))
+        let accounts = [main, other]
+        XCTAssertTrue(gift.owner(in: accounts) === main)
+
+        let end = date(2027, 2, 28)
+        let all = Ledger.make(accounts: accounts, entries: [rent, phone, gift], calendar: calendar)
+        XCTAssertEqual(all.balance, 1200)
+        XCTAssertEqual(all.leftToSpend(through: end), 1200 - 700 - 20 - 50)
+        XCTAssertEqual(all.parts.count, 2)
+        XCTAssertEqual(all.parts[0].engine.leftToSpend(through: end), 1000 - 700 - 50)
+        XCTAssertEqual(all.parts[1].engine.leftToSpend(through: end), 200 - 20)
+        XCTAssertEqual(all.checklist(through: end).map(\.accountName), ["Caisse d'Épargne", "Banque 2", "Caisse d'Épargne"])
+        XCTAssertEqual(all.pendingProjection(from: date(2027, 2, 1), through: end).last?.balance, 1200 - 770)
+        XCTAssertEqual(all.monthSummary(containing: date(2027, 2, 15)).expenses, 770)
+
+        let onlyOther = Ledger.make(accounts: accounts, entries: [rent, phone, gift], scope: other, calendar: calendar)
+        XCTAssertEqual(onlyOther.balance, 200)
+        XCTAssertEqual(onlyOther.checklist(through: end).map(\.name), ["Téléphone"])
+    }
+
+    func testOverdueStaysUntilChecked() {
+        let account = insertAccount("Compte", 500, since: date(2027, 2, 1), index: 0)
+        let rent = insert(BudgetEntry(name: "Loyer", amount: 700, kind: .expense,
+                                      frequency: .monthly, startDate: date(2027, 1, 5)))
+        // Le solde est corrigé à la main bien après la date du loyer : le loyer reste à pointer.
+        account.balance = 900
+        let ledger = Ledger.make(accounts: [account], entries: [rent], calendar: calendar)
+        let list = ledger.checklist(through: date(2027, 3, 1))
+        XCTAssertEqual(list.count, 1)
+        XCTAssertEqual(list.first?.date, date(2027, 2, 5))
+        XCTAssertFalse(list.first?.isCleared ?? true)
+    }
+
+    func testSortEntries() {
+        let rent = insert(BudgetEntry(name: "Loyer", amount: 700, kind: .expense,
+                                      frequency: .monthly, startDate: date(2027, 1, 5)))
+        let loan = insert(BudgetEntry(name: "Auto", amount: 250, kind: .expense, frequency: .monthly,
+                                      startDate: date(2027, 1, 20), endDate: date(2027, 6, 20)))
+        let netflix = insert(BudgetEntry(name: "netflix", amount: 15, kind: .expense,
+                                         frequency: .monthly, startDate: date(2027, 1, 12), category: "Abonnements"))
+        let entries = [rent, loan, netflix]
+        let today = date(2027, 3, 8)
+
+        XCTAssertEqual(EntrySort.name.sorted(entries, ascending: true, today: today, calendar: calendar).map(\.name),
+                       ["Auto", "Loyer", "netflix"])
+        XCTAssertEqual(EntrySort.amount.sorted(entries, ascending: false, today: today, calendar: calendar).map(\.name),
+                       ["Loyer", "Auto", "netflix"])
+        XCTAssertEqual(EntrySort.nextDate.sorted(entries, ascending: true, today: today, calendar: calendar).map(\.name),
+                       ["netflix", "Auto", "Loyer"])   // 12/03, 20/03, 05/04
+        // Restant : seul le crédit en a un (4 × 250 € au 8 mars), les autres vont à la fin.
+        XCTAssertEqual(EntrySort.remaining.sorted(entries, ascending: true, today: today, calendar: calendar).first?.name, "Auto")
+        XCTAssertEqual(loan.installmentStatus(today: today, calendar: calendar)?.remainingAmount, 1000)
+        XCTAssertNil(rent.installmentStatus(today: today, calendar: calendar))
+        XCTAssertEqual(EntrySort.category.sorted(entries, ascending: true, today: today, calendar: calendar).first?.name, "netflix")
     }
 }

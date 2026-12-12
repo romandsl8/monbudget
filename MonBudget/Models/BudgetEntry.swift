@@ -71,6 +71,8 @@ final class BudgetEntry {
     var clearedAtDates: [Date] = []
     /// Remboursement de crédit (suivi dans l'onglet Crédits).
     var isLoan: Bool = false
+    /// Compte bancaire de l'opération (nil = premier compte).
+    var account: Account? = nil
 
     init(
         name: String,

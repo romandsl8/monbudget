@@ -14,6 +14,8 @@ final class Account {
     var trackingStart: Date = Date.now
     var sortIndex: Int = 0
     var createdAt: Date = Date.now
+    /// Épargne (livret…) : comptée dans le solde total, mais pas dans le reste à dépenser.
+    var isSavings: Bool = false
     @Relationship(deleteRule: .nullify, inverse: \BudgetEntry.account)
     var entries: [BudgetEntry]? = []
 
@@ -33,9 +35,21 @@ extension Account {
 }
 
 extension BudgetEntry {
-    /// Compte de l'opération ; sans compte, elle est rattachée au premier compte.
+    /// Compte de l'opération ; sans compte, elle est rattachée au premier compte courant.
     func owner(in accounts: [Account]) -> Account? {
-        account ?? accounts.first
+        account ?? accounts.first { !$0.isSavings } ?? accounts.first
+    }
+}
+
+extension Array where Element == Account {
+    /// Comptes courants (hors épargne).
+    var current: [Account] { filter { !$0.isSavings } }
+    var savings: [Account] { filter(\.isSavings) }
+
+    var totalBalance: Decimal {
+        var total: Decimal = 0
+        for account in self { total += account.balance }
+        return total
     }
 }
 
@@ -49,12 +63,16 @@ struct Ledger {
     let parts: [Part]
     var calendar: Calendar = .current
 
-    /// `scope` : un seul compte, ou nil pour tous les comptes.
+    /// `scope` : un seul compte, ou nil pour tous les comptes courants (l'épargne est à part).
     static func make(accounts: [Account], entries: [BudgetEntry], scope: Account? = nil,
                      calendar: Calendar = .current) -> Ledger {
         var parts: [Part] = []
         for account in accounts {
-            if let scope, scope !== account { continue }
+            if let scope {
+                if scope !== account { continue }
+            } else if account.isSavings {
+                continue
+            }
             let mine = entries.filter { $0.owner(in: accounts) === account }
             let engine = BalanceEngine(startingBalance: account.balance,
                                        referenceDate: account.trackingStart,

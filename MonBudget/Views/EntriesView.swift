@@ -48,7 +48,7 @@ struct EntriesView: View {
     }
 
     private func accountName(_ entry: BudgetEntry) -> String? {
-        accounts.count > 1 ? entry.owner(in: accounts)?.name : nil
+        accounts.current.count > 1 ? entry.owner(in: accounts)?.name : nil
     }
 
     var body: some View {
@@ -158,10 +158,10 @@ struct EntriesView: View {
                 Text(sort.ascendingLabel).tag(true)
                 Text(sort.descendingLabel).tag(false)
             }
-            if accounts.count > 1 {
+            if accounts.current.count > 1 {
                 Picker("Compte", selection: $accountFilter) {
                     Text("Tous les comptes").tag("all")
-                    ForEach(accounts) { account in
+                    ForEach(accounts.current) { account in
                         Text(account.name).tag(account.uid)
                     }
                 }

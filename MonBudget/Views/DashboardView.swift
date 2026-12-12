@@ -19,7 +19,9 @@ struct DashboardView: View {
 
     private var scopedAccount: Account? { accounts.first { $0.uid == scope } }
     /// Vue cumulée de plusieurs comptes.
-    private var isCombined: Bool { scopedAccount == nil && accounts.count > 1 }
+    private var isCombined: Bool {
+        scopedAccount == nil && (accounts.current.count > 1 || !accounts.savings.isEmpty)
+    }
 
     private func makeLedger() -> Ledger {
         Ledger.make(accounts: accounts, entries: entries, scope: scopedAccount)
@@ -118,7 +120,8 @@ struct DashboardView: View {
         let snapshot = makeSnapshot()
         ScrollView {
             VStack(spacing: 20) {
-                if accounts.count > 1 {
+                OverdraftBanner(accounts: accounts, entries: entries)
+                if accounts.current.count > 1 {
                     scopePicker
                 }
                 if horizontalSizeClass == .regular {
@@ -171,14 +174,14 @@ struct DashboardView: View {
     private var scopePicker: some View {
         Picker("Compte", selection: $scope) {
             Text("Tous").tag("all")
-            ForEach(accounts) { account in
+            ForEach(accounts.current) { account in
                 Text(account.name).tag(account.uid)
             }
         }
         .pickerStyle(.segmented)
     }
 
-    private func balanceButton(_ account: Account, title: String, large: Bool) -> some View {
+    private func balanceButton(_ account: Account, title: String, large: Bool, savings: Bool = false) -> some View {
         Button {
             editingAccount = account
         } label: {
@@ -197,6 +200,10 @@ struct DashboardView: View {
                 }
             } else {
                 HStack {
+                    if savings {
+                        Image(systemName: "banknote")
+                            .foregroundStyle(.secondary)
+                    }
                     Text(account.name)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -216,22 +223,36 @@ struct DashboardView: View {
     @ViewBuilder
     private func currentBalance(_ s: Snapshot) -> some View {
         if isCombined {
+            let total = accounts.totalBalance
+            let hasSavings = !accounts.savings.isEmpty
             VStack(spacing: 8) {
                 VStack(spacing: 2) {
-                    Text("Solde actuel · tous les comptes")
+                    Text(hasSavings ? "Solde total · comptes + épargne" : "Solde actuel · tous les comptes")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                    Text(Money.format(s.balance))
+                    Text(Money.format(total))
                         .font(.title2.bold())
                         .monospacedDigit()
-                        .foregroundStyle(s.balance < 0 ? Color.red : Color.primary)
+                        .foregroundStyle(total < 0 ? Color.red : Color.primary)
                         .contentTransition(.numericText())
                 }
-                ForEach(accounts) { account in
+                ForEach(accounts.current) { account in
                     balanceButton(account, title: account.name, large: false)
                 }
+                if hasSavings {
+                    ForEach(accounts.savings) { account in
+                        balanceButton(account, title: account.name, large: false, savings: true)
+                    }
+                    HStack {
+                        Text("Disponible sur les comptes courants")
+                        Spacer()
+                        Text(Money.format(s.balance)).monospacedDigit()
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
             }
-        } else if let account = scopedAccount ?? accounts.first {
+        } else if let account = scopedAccount ?? accounts.current.first ?? accounts.first {
             balanceButton(account, title: accounts.count > 1 ? "Solde actuel · \(account.name)" : "Solde actuel", large: true)
         }
     }
@@ -333,6 +354,18 @@ struct DashboardView: View {
                     }
                     .font(.subheadline)
                 }
+            }
+            if scopedAccount == nil && !accounts.savings.isEmpty {
+                let withSavings = balance + accounts.savings.totalBalance
+                HStack {
+                    Text("Avec l'épargne")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(Money.format(withSavings))
+                        .monospacedDigit()
+                        .bold()
+                }
+                .font(.subheadline)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -451,6 +484,49 @@ struct DashboardView: View {
         if item.occurrence.isCleared { return label + " · pointée" }
         if item.isOverdue { return label + " · pas encore passée" }
         return label
+    }
+}
+
+/// Alerte affichée dès qu'un compte courant passera en négatif dans les 3 prochains mois.
+struct OverdraftBanner: View {
+    let accounts: [Account]
+    let entries: [BudgetEntry]
+
+    var body: some View {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: .now)
+        let end = calendar.date(byAdding: .month, value: 3, to: today) ?? today
+        let warnings = Ledger.make(accounts: accounts, entries: entries)
+            .overdraftWarnings(from: today, through: end)
+        if !warnings.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(warnings) { warning in
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(title(warning))
+                                .font(.subheadline.bold())
+                            Text("Solde prévu : \(Money.format(warning.balance))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+            .background(Color.red.opacity(0.12), in: .rect(cornerRadius: 16))
+        }
+    }
+
+    private func title(_ warning: OverdraftWarning) -> String {
+        if warning.isAlreadyNegative {
+            return "\(warning.accountName) est à découvert"
+        }
+        let day = warning.date.formatted(.dateTime.weekday(.wide).day().month(.wide))
+        return "\(warning.accountName) passera en négatif le \(day)"
     }
 }
 

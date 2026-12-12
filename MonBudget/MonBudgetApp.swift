@@ -12,7 +12,7 @@ struct MonBudgetApp: App {
 }
 
 enum AppTab: Hashable {
-    case dashboard, months, entries, credits, settings
+    case dashboard, summary, months, entries, credits, settings
 }
 
 /// Racine : barre d'onglets sur écran étroit (téléphone plié),
@@ -28,6 +28,9 @@ struct RootView: View {
         TabView(selection: $selection) {
             Tab("Solde", systemImage: "chart.line.uptrend.xyaxis", value: AppTab.dashboard) {
                 NavigationStack { DashboardView() }
+            }
+            Tab("Résumé", systemImage: "list.bullet.rectangle.portrait", value: AppTab.summary) {
+                NavigationStack { SummaryView() }
             }
             Tab("Mois", systemImage: "calendar", value: AppTab.months) {
                 MonthsView()

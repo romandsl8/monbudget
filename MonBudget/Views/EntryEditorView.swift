@@ -76,9 +76,9 @@ struct EntryEditorView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                if accounts.count > 1 {
+                if accounts.current.count > 1 {
                     Picker("Compte", selection: $accountUID) {
-                        ForEach(accounts) { account in
+                        ForEach(accounts.current) { account in
                             Text(account.name).tag(account.uid)
                         }
                     }
@@ -136,7 +136,7 @@ struct EntryEditorView: View {
             }
         }
         .onAppear {
-            if !accounts.contains(where: { $0.uid == accountUID }), let first = accounts.first {
+            if !accounts.contains(where: { $0.uid == accountUID }), let first = accounts.current.first ?? accounts.first {
                 accountUID = first.uid
             }
         }
@@ -187,7 +187,7 @@ struct EntryEditorView: View {
         target.note = note
         target.isActive = isActive
         target.isLoan = isLoan
-        target.account = accounts.first { $0.uid == accountUID } ?? accounts.first
+        target.account = accounts.first { $0.uid == accountUID } ?? accounts.current.first ?? accounts.first
         dismiss()
     }
 }

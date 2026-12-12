@@ -232,6 +232,52 @@ final class BalanceTests: XCTestCase {
         XCTAssertEqual(onlyOther.checklist(through: end).map(\.name), ["Téléphone"])
     }
 
+    func testSavingsCountInTotalOnly() {
+        let main = insertAccount("Courant", 300, since: date(2027, 2, 1), index: 0)
+        let livret = insertAccount("Livret A", 5000, since: date(2027, 2, 1), index: 1)
+        livret.isSavings = true
+        let rent = insert(BudgetEntry(name: "Loyer", amount: 700, kind: .expense,
+                                      frequency: .monthly, startDate: date(2027, 1, 5)))
+        let accounts = [main, livret]
+        XCTAssertEqual(accounts.totalBalance, 5300)
+        XCTAssertEqual(accounts.current.map(\.name), ["Courant"])
+        let ledger = Ledger.make(accounts: accounts, entries: [rent], calendar: calendar)
+        XCTAssertEqual(ledger.parts.count, 1)          // l'épargne n'entre pas dans le reste à dépenser
+        XCTAssertEqual(ledger.leftToSpend(through: date(2027, 2, 28)), 300 - 700)
+    }
+
+    func testOverdraftWarningDate() {
+        let main = insertAccount("Courant", 500, since: date(2027, 2, 1), index: 0)
+        let other = insertAccount("Banque 2", 100, since: date(2027, 2, 1), index: 1)
+        let rent = insert(BudgetEntry(name: "Loyer", amount: 700, kind: .expense,
+                                      frequency: .monthly, startDate: date(2027, 1, 15)))
+        rent.account = main
+        let ledger = Ledger.make(accounts: [main, other], entries: [rent], calendar: calendar)
+        let warnings = ledger.overdraftWarnings(from: date(2027, 2, 3), through: date(2027, 5, 3))
+        XCTAssertEqual(warnings.count, 1)
+        XCTAssertEqual(warnings.first?.accountName, "Courant")
+        XCTAssertEqual(warnings.first?.date, date(2027, 2, 15))
+        XCTAssertEqual(warnings.first?.balance, -200)
+        XCTAssertEqual(warnings.first?.isAlreadyNegative, false)
+    }
+
+    func testWeeklySummary() {
+        let main = insertAccount("Courant", 1000, since: date(2027, 2, 1), index: 0)
+        let rent = insert(BudgetEntry(name: "Loyer", amount: 700, kind: .expense,
+                                      frequency: .monthly, startDate: date(2027, 1, 2)))
+        let salary = insert(BudgetEntry(name: "Salaire", amount: 2000, kind: .income,
+                                        frequency: .monthly, startDate: date(2027, 1, 12)))
+        let ledger = Ledger.make(accounts: [main], entries: [rent, salary], calendar: calendar)
+        // Mercredi 10 février 2027 : le loyer du 2 février n'est pas coché → première semaine.
+        let weeks = ledger.weeks(from: date(2027, 2, 10), count: 3)
+        XCTAssertEqual(weeks.count, 3)
+        XCTAssertEqual(weeks[0].occurrences.map(\.name), ["Loyer", "Salaire"])   // retard + 12/02
+        XCTAssertEqual(weeks[0].balances.first?.balance, 1000 - 700 + 2000)
+        XCTAssertTrue(weeks[1].occurrences.isEmpty)
+        XCTAssertEqual(weeks[1].balances.first?.balance, 2300)
+        XCTAssertEqual(calendar.dateComponents([.day], from: weeks[0].start, to: weeks[1].start).day, 7)
+    }
+
     func testOverdueStaysUntilChecked() {
         let account = insertAccount("Compte", 500, since: date(2027, 2, 1), index: 0)
         let rent = insert(BudgetEntry(name: "Loyer", amount: 700, kind: .expense,

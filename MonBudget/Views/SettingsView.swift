@@ -22,7 +22,11 @@ struct SettingsView: View {
                     NavigationLink {
                         AccountEditorView(account: account)
                     } label: {
-                        LabeledContent(account.name, value: Money.format(account.balance))
+                        LabeledContent {
+                            Text(Money.format(account.balance)).monospacedDigit()
+                        } label: {
+                            Label(account.name, systemImage: account.isSavings ? "banknote" : "creditcard")
+                        }
                     }
                 }
                 .onDelete { offsets in
@@ -33,11 +37,15 @@ struct SettingsView: View {
             } header: {
                 Text("Comptes")
             } footer: {
-                Text("Chaque opération est rattachée à un compte. Le solde dynamique est calculé pour chaque compte et pour l'ensemble.")
+                Text("Chaque opération est rattachée à un compte courant. L'épargne s'ajoute au solde total, mais pas au reste à dépenser.")
             }
 
             Section("Résumé") {
                 LabeledContent("Opérations enregistrées", value: "\(entries.count)")
+                if !accounts.savings.isEmpty {
+                    LabeledContent("Comptes courants", value: Money.format(accounts.current.totalBalance))
+                    LabeledContent("Épargne", value: Money.format(accounts.savings.totalBalance))
+                }
                 if accounts.count > 1 {
                     LabeledContent("Solde total", value: Money.format(total))
                 }
@@ -83,16 +91,22 @@ struct AccountEditorView: View {
     @State private var name: String
     @State private var balanceText: String
     @State private var trackingStart: Date
+    @State private var isSavings: Bool
 
     init(account: Account?, isOnboarding: Bool = false) {
         self.account = account
         self.isOnboarding = isOnboarding
+        _isSavings = State(initialValue: account?.isSavings ?? false)
         _name = State(initialValue: account?.name ?? (isOnboarding ? "Compte courant" : ""))
         _balanceText = State(initialValue: account.map { Money.editableText($0.balance) } ?? "")
         _trackingStart = State(initialValue: account?.trackingStart ?? .now)
     }
 
     private var parsedBalance: Decimal? { Money.parse(balanceText) }
+    /// Il faut garder au moins un compte courant.
+    private var canBeSavings: Bool {
+        accounts.contains { !$0.isSavings && $0 !== account }
+    }
     private var canSave: Bool {
         parsedBalance != nil && !name.trimmingCharacters(in: .whitespaces).isEmpty
     }
@@ -106,9 +120,19 @@ struct AccountEditorView: View {
                 }
             }
 
-            Section("Compte") {
-                TextField("Nom (ex. Caisse d'Épargne)", text: $name)
+            Section {
+                TextField(isSavings ? "Nom (ex. Livret A)" : "Nom (ex. Caisse d'Épargne)", text: $name)
                     .textInputAutocapitalization(.words)
+                if !isOnboarding {
+                    Toggle("Compte épargne", isOn: $isSavings)
+                        .disabled(!canBeSavings)
+                }
+            } header: {
+                Text("Compte")
+            } footer: {
+                if isSavings {
+                    Text("Le montant de l'épargne s'ajoute au solde total. Il n'est pas compté dans le reste à dépenser.")
+                }
             }
 
             Section {
@@ -149,10 +173,17 @@ struct AccountEditorView: View {
             account.name = trimmed
             account.balance = balance
             account.trackingStart = start
+            account.isSavings = isSavings && canBeSavings
+            // Les opérations restent sur un compte courant pour être suivies.
+            if account.isSavings, let target = accounts.first(where: { !$0.isSavings && $0 !== account }) {
+                for entry in account.entries ?? [] { entry.account = target }
+            }
         } else {
             var nextIndex = 0
             for existing in accounts { nextIndex = max(nextIndex, existing.sortIndex + 1) }
-            context.insert(Account(name: trimmed, balance: balance, trackingStart: start, sortIndex: nextIndex))
+            let created = Account(name: trimmed, balance: balance, trackingStart: start, sortIndex: nextIndex)
+            created.isSavings = isSavings && canBeSavings
+            context.insert(created)
         }
         dismiss()
     }

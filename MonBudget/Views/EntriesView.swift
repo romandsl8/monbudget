@@ -14,8 +14,7 @@ struct EntriesView: View {
     @AppStorage("entriesAccount") private var accountFilter = "all"
     @State private var selection: PersistentIdentifier?
     @State private var editorTarget: EditorTarget?
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
-    @State private var preferredColumn: NavigationSplitViewColumn = .sidebar
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     enum EditorTarget: Identifiable {
         case new
@@ -53,14 +52,64 @@ struct EntriesView: View {
     }
 
     var body: some View {
+        Group {
+            if horizontalSizeClass == .regular {
+                // Écran large (déplié) : la liste reste toujours affichée à gauche, le détail à droite.
+                HStack(spacing: 0) {
+                    NavigationStack { entryList(compact: false) }
+                        .frame(minWidth: 320, idealWidth: 380, maxWidth: 420)
+                    Divider()
+                    NavigationStack { detail }
+                        .frame(maxWidth: .infinity)
+                }
+            } else {
+                // Écran étroit (plié) : la liste, puis le détail en touchant une ligne.
+                NavigationStack {
+                    entryList(compact: true)
+                        .navigationDestination(for: PersistentIdentifier.self) { id in
+                            if let entry = entries.first(where: { $0.persistentModelID == id }) {
+                                EntryDetailView(entry: entry, accountName: accountName(entry)) { editorTarget = .edit(entry) }
+                            }
+                        }
+                }
+            }
+        }
+        .sheet(item: $editorTarget) { target in
+            NavigationStack {
+                EntryEditorView(entry: target.entry, defaultAccount: filteredAccount)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var detail: some View {
+        if let entry = selectedEntry {
+            EntryDetailView(entry: entry, accountName: accountName(entry)) { editorTarget = .edit(entry) }
+        } else {
+            ContentUnavailableView("Sélectionnez une opération", systemImage: "list.bullet.rectangle")
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ entry: BudgetEntry, compact: Bool) -> some View {
+        if compact {
+            NavigationLink(value: entry.persistentModelID) {
+                EntryRow(entry: entry, accountName: accountName(entry))
+            }
+        } else {
+            EntryRow(entry: entry, accountName: accountName(entry))
+                .tag(entry.persistentModelID)
+        }
+    }
+
+    private func entryList(compact: Bool) -> some View {
         let list = visibleEntries()
         let expenses = list.filter { $0.kind == .expense }
         let incomes = list.filter { $0.kind == .income }
-        NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $preferredColumn) {
-            List(selection: $selection) {
+        return List(selection: compact ? nil : $selection) {
                 if !expenses.isEmpty {
                     Section {
-                        ForEach(expenses) { EntryRow(entry: $0, accountName: accountName($0)) }
+                        ForEach(expenses) { row($0, compact: compact) }
                             .onDelete { delete(expenses, at: $0) }
                     } header: {
                         Text("Dépenses (\(expenses.count))")
@@ -68,7 +117,7 @@ struct EntriesView: View {
                 }
                 if !incomes.isEmpty {
                     Section {
-                        ForEach(incomes) { EntryRow(entry: $0, accountName: accountName($0)) }
+                        ForEach(incomes) { row($0, compact: compact) }
                             .onDelete { delete(incomes, at: $0) }
                     } header: {
                         Text("Revenus (\(incomes.count))")
@@ -96,19 +145,6 @@ struct EntriesView: View {
                     Button("Ajouter", systemImage: "plus") { editorTarget = .new }
                 }
             }
-        } detail: {
-            if let entry = selectedEntry {
-                EntryDetailView(entry: entry, accountName: accountName(entry)) { editorTarget = .edit(entry) }
-            } else {
-                ContentUnavailableView("Sélectionnez une opération", systemImage: "list.bullet.rectangle")
-            }
-        }
-        .navigationSplitViewStyle(.balanced)
-        .sheet(item: $editorTarget) { target in
-            NavigationStack {
-                EntryEditorView(entry: target.entry, defaultAccount: filteredAccount)
-            }
-        }
     }
 
     private var sortMenu: some View {

@@ -7,8 +7,6 @@ struct MonthsView: View {
     @Query private var entries: [BudgetEntry]
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var selection: Date?
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
-    @State private var preferredColumn: NavigationSplitViewColumn = .sidebar
 
     private func makeSummaries() -> [MonthSummary] {
         // Revenus et dépenses de tous les comptes (indépendant des soldes).
@@ -22,19 +20,43 @@ struct MonthsView: View {
 
     var body: some View {
         let summaries = makeSummaries()
-        NavigationSplitView(columnVisibility: $columnVisibility, preferredCompactColumn: $preferredColumn) {
-            List(summaries, selection: $selection) { summary in
-                MonthRow(summary: summary, isCurrent: summary.month == currentMonth)
-            }
-            .navigationTitle("Mois par mois")
-        } detail: {
-            if let summary = summaries.first(where: { $0.month == selection }) {
-                MonthDetailView(summary: summary, isCurrent: summary.month == currentMonth)
+        Group {
+            if horizontalSizeClass == .regular {
+                // Écran large (déplié) : la liste des mois reste affichée à gauche.
+                HStack(spacing: 0) {
+                    NavigationStack {
+                        List(summaries, selection: $selection) { summary in
+                            MonthRow(summary: summary, isCurrent: summary.month == currentMonth)
+                        }
+                        .navigationTitle("Mois par mois")
+                    }
+                    .frame(minWidth: 300, idealWidth: 360, maxWidth: 400)
+                    Divider()
+                    NavigationStack {
+                        if let summary = summaries.first(where: { $0.month == selection }) {
+                            MonthDetailView(summary: summary, isCurrent: summary.month == currentMonth)
+                        } else {
+                            ContentUnavailableView("Sélectionnez un mois", systemImage: "calendar")
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
             } else {
-                ContentUnavailableView("Sélectionnez un mois", systemImage: "calendar")
+                NavigationStack {
+                    List(summaries) { summary in
+                        NavigationLink(value: summary.month) {
+                            MonthRow(summary: summary, isCurrent: summary.month == currentMonth)
+                        }
+                    }
+                    .navigationTitle("Mois par mois")
+                    .navigationDestination(for: Date.self) { month in
+                        if let summary = summaries.first(where: { $0.month == month }) {
+                            MonthDetailView(summary: summary, isCurrent: month == currentMonth)
+                        }
+                    }
+                }
             }
         }
-        .navigationSplitViewStyle(.balanced)
         .onAppear {
             // Sur grand écran, on ouvre directement le mois en cours.
             if selection == nil && horizontalSizeClass == .regular {
